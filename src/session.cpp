@@ -235,6 +235,38 @@ std::string framed(const std::string& payload) {
 bool digits(const std::string& s) {
     return !s.empty() && std::all_of(s.begin(),s.end(),[](unsigned char c){return c>='0' && c<='9';});
 }
+bool is_expiration_request(const std::string& mti) {
+    return mti.size() == 4 && digits(mti) && mti[2] == '0' && mti[1] != '4';
+}
+
+bool valid_transaction_date(const std::string& mmdd, int year, int& month) {
+
+    if (mmdd.size() != 4 || !digits(mmdd)) {
+        return false;
+    }
+    month = std::stoi(mmdd.substr(0, 2));
+    const int day = std::stoi(mmdd.substr(2, 2));
+    if (month < 1 || month > 12) {
+        return false;
+    }
+    if(month == 4 || month == 6 || month == 9 || month == 11) {
+        if(day < 1 || day > 30) {
+            return false;
+        }
+    } else if(month == 2) {
+        bool is_leap_year = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+        int max_day = is_leap_year ? 29 : 28;
+        if(day < 1 || day > max_day) {
+            return false;
+        }
+    } else {
+        if(day < 1 || day > 31) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool valid_luhn(const std::string& pan) {
     if(pan.size()<12 || pan.size()>19 || !digits(pan))return false;
     int sum=0; bool double_it=false;
@@ -277,6 +309,36 @@ ParsedMessage make_decline(const ParsedMessage& request, const std::string& code
     return response;
 }
 } // namespace
+std::string card_expiration_decision(const ParsedMessage& request, int gateway_utc_year) {
+    if(!is_expiration_request(request.mti) || !request.present[14]) {
+        return "";
+    }
+    
+    if(!request.present[13]) {
+        return "30";
+    }
+
+    int transaction_month = 0;
+    if(!valid_transaction_date(request.fields[13],gateway_utc_year,transaction_month)) {
+        return "30";
+    }
+
+    const std::string& expiration=request.fields[14];
+    if(expiration.size()!=4 || !digits(expiration)) {
+        return "30";
+    }
+    const int expiration_year = std::stoi(expiration.substr(0,2)) + 2000;
+    const int expiration_month = std::stoi(expiration.substr(2,2));
+
+    if(expiration_month<1 || expiration_month > 12) {
+        return "30";
+    }
+
+    if(gateway_utc_year>expiration_year || (gateway_utc_year==expiration_year && transaction_month>expiration_month)) {
+        return "54";
+    }
+    return "";
+}
 void Session::start() {
     static const Iso8583Parser parser{};
     const int idle_timeout=timeout_ms("ISO8583_IDLE_TIMEOUT_MS",300000);
@@ -295,6 +357,19 @@ void Session::start() {
             }
             bool local=(request.mti=="0100" || request.mti=="0200");
             std::string reason=local ? decision(request,database_.get()) : "";
+
+            if(reason.empty()) {
+                // Check for card expiration validation issues if no issues were found in the local decision logic.
+                const std::time_t received_at=std::time(nullptr);
+                std::tm received_utc{};
+                gmtime_r(&received_at,&received_utc);
+                const int gateway_utc_year=received_utc.tm_year+1900;
+                const std::string expiration_reason = card_expiration_decision(request , gateway_utc_year);
+                if(!expiration_reason.empty()) {
+                    reason=expiration_reason;
+                }
+            }
+
             if(!reason.empty()) {
                 const auto response=make_decline(request,reason);
                 std::string output=framed(parser.compose(response));
