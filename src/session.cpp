@@ -246,7 +246,7 @@ bool valid_luhn(const std::string& pan) {
     return sum%10==0;
 }
 std::string decision(const ParsedMessage& request, Database* db) {
-    for(int de : {2,4,11,13,37,42})if(!request.present[de])return "30";
+    for(int de : {2,3,4,11,13,37,42})if(!request.present[de])return "30"; // Added DE 3 as it is required for transaction type identification
     if(!digits(request.fields[4]) || request.fields[4].size()!=12)return "30";
     if(!digits(request.fields[11]) || request.fields[11].size()!=6 ||
        request.fields[13].size()!=4 || !digits(request.fields[13]) ||
@@ -257,7 +257,15 @@ std::string decision(const ParsedMessage& request, Database* db) {
     try {
         auto stmt=db->prepare("SELECT 1 FROM authorized_merchants WHERE merchant_ref=:merchant LIMIT 1");
         stmt.bind(":merchant",std::string_view(right_trim(request.fields[42])));
-        return stmt.step() ? "" : "03";
+        if(!stmt.step()) {
+            return "03";
+        }
+        
+        // Check if the merchant is permitted to perform the transaction type
+        auto stmt2 = db->prepare("SELECT 1 FROM merchant_permissions WHERE merchant_ref = :merchant AND transaction_type = :transaction_type LIMIT 1");
+        stmt2.bind(":merchant", std::string_view(right_trim(request.fields[42])));
+        stmt2.bind(":transaction_type", std::string_view(request.mti + request.fields[3].substr(0, 2)));
+        return stmt2.step() ? "" : "58"; // 58 = Transaction not permitted to cardholder
     } catch(const std::exception& error) {
         log(std::string("Merchant database error: ")+error.what());
         return "96";
