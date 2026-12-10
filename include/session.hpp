@@ -10,8 +10,6 @@ namespace payment_gateway {
 namespace asio = boost::asio;
 using tcp = asio::ip::tcp;
 struct ParsedMessage;
-std::string card_expiration_decision(const ParsedMessage& request,
-                                     int gateway_utc_year);
 class Session : public std::enable_shared_from_this<Session> {
 public:
     Session(asio::io_context& io, tcp::endpoint destination);
